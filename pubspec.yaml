@@ -1,6 +1,5 @@
-name: e_tajar
-description: Har Dukaandaar Ka Digital Saathi
-publish_to: 'none'
+name: e_tajr_pro
+description: E-TAJR PRO - Dukan Ka Hisab
 version: 1.0.0+1
 
 environment:
@@ -9,13 +8,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.2
   shared_preferences: ^2.2.2
-
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^3.0.0
+  pdf: ^3.10.4
+  printing: ^5.11.0
+  share_plus: ^7.2.1
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo.png
