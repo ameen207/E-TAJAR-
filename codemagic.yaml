@@ -10,7 +10,11 @@ workflows:
     scripts:
       - name: Create missing files
         script: |
-          flutter create . --project-name e_tajar --org com.etajar.app
+          cp lib/main.dart /tmp/main.dart.bak
+          cp pubspec.yaml /tmp/pubspec.bak
+          flutter create . --project-name e_tajar --org com.etajar.app --no-pub
+          cp /tmp/main.dart.bak lib/main.dart
+          cp /tmp/pubspec.bak pubspec.yaml
       - name: Get packages
         script: |
           flutter pub get
