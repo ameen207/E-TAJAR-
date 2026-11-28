@@ -1,22 +1,47 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
-void main() => runApp(ETajarApp());
+void main() => runApp(ETajarPro());
 
-class ETajarApp extends StatelessWidget {
+bool isUrdu = false;
+String T(String en, String ur) => isUrdu ? ur : en;
+
+class ETajarPro extends StatefulWidget {
+  @override
+  _ETajarProState createState() => _ETajarProState();
+}
+
+class _ETajarProState extends State<ETajarPro> {
+  @override
+  void initState() { super.initState(); _loadLang(); }
+  Future<void> _loadLang() async {
+    final p = await SharedPreferences.getInstance();
+    setState(() => isUrdu = p.getBool('isUrdu') ?? false);
+  }
+  Future<void> _toggleLang() async {
+    final p = await SharedPreferences.getInstance();
+    setState(() => isUrdu = !isUrdu);
+    await p.setBool('isUrdu', isUrdu);
+  }
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'E-TAJAR',
-      theme: ThemeData(primarySwatch: Colors.teal, useMaterial3: true),
-      home: MainScreen(),
+      title: 'E-TAJR PRO',
+      theme: ThemeData(primarySwatch: Colors.teal, useMaterial3: true, colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+      home: MainScreen(onToggleLang: _toggleLang),
     );
   }
 }
 
 class MainScreen extends StatefulWidget {
+  final VoidCallback onToggleLang;
+  MainScreen({required this.onToggleLang});
   @override
   _MainScreenState createState() => _MainScreenState();
 }
@@ -24,89 +49,118 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   int _index = 0;
   List<Map<String, dynamic>> customers = [];
+  List<Map<String, dynamic>> suppliers = [];
   List<Map<String, dynamic>> products = [];
   List<Map<String, dynamic>> bills = [];
+  List<Map<String, dynamic>> purchases = [];
+  List<Map<String, dynamic>> expenses = [];
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-  }
+  void initState() { super.initState(); _load(); }
 
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
     setState(() {
-      customers = _decode(p.getString('customers'));
-      products = _decode(p.getString('products'));
-      bills = _decode(p.getString('bills'));
-      if (products.isEmpty) {
-        products = [
-          {'name': 'Cheeni (1kg)', 'price': 180.0, 'qty': 50},
-          {'name': 'Aata (5kg)', 'price': 650.0, 'qty': 20},
-          {'name': 'Chai Patti', 'price': 450.0, 'qty': 30},
-          {'name': 'Oil (1L)', 'price': 520.0, 'qty': 15},
-        ];
-      }
+      customers = _dec(p.getString('customers'));
+      suppliers = _dec(p.getString('suppliers'));
+      products = _dec(p.getString('products'));
+      bills = _dec(p.getString('bills'));
+      purchases = _dec(p.getString('purchases'));
+      expenses = _dec(p.getString('expenses'));
     });
   }
-
-  List<Map<String, dynamic>> _decode(String? s) {
-    if (s == null) return [];
-    return List<Map<String, dynamic>>.from(jsonDecode(s));
-  }
-
+  List<Map<String, dynamic>> _dec(String? s) => s == null ? [] : List<Map<String, dynamic>>.from(jsonDecode(s));
   Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
     await p.setString('customers', jsonEncode(customers));
+    await p.setString('suppliers', jsonEncode(suppliers));
     await p.setString('products', jsonEncode(products));
     await p.setString('bills', jsonEncode(bills));
-  }
-
-  double get totalUdhaar {
-    double t = 0;
-    for (var c in customers) t += (c['balance'] ?? 0).toDouble();
-    return t;
+    await p.setString('purchases', jsonEncode(purchases));
+    await p.setString('expenses', jsonEncode(expenses));
   }
 
   double get todaySale {
+    double t = 0; String today = DateTime.now().toString().substring(0, 10);
+    for (var b in bills) if (b['date'].toString().startsWith(today)) t += (b['total'] ?? 0).toDouble();
+    return t;
+  }
+  double get totalUdhaar {
+    double t = 0; for (var c in customers) t += (c['balance'] ?? 0).toDouble(); return t;
+  }
+  double get totalProfit {
     double t = 0;
-    String today = DateTime.now().toString().substring(0, 10);
-    for (var b in bills) {
-      if ((b['date'] ?? '').toString().startsWith(today)) t += (b['total'] ?? 0).toDouble();
+    for (var b in bills) for (var it in (b['items'] as List)) {
+      double buy = (it['buyPrice'] ?? it['price']).toDouble();
+      t += ((it['price'] as num).toDouble() - buy) * (it['qty'] as num).toDouble();
     }
     return t;
+  }
+  double get cashInHand {
+    double saleCash = 0; for (var b in bills) if (b['payMode'] == 'Cash') saleCash += (b['paid'] ?? 0).toDouble();
+    double exp = 0; for (var e in expenses) exp += (e['amount'] ?? 0).toDouble();
+    double purCash = 0; for (var pu in purchases) if (pu['payMode'] == 'Cash') purCash += (pu['total'] ?? 0).toDouble();
+    return saleCash - exp - purCash;
+  }
+
+  // ===== PRINT - THERMAL + A4 =====
+  Future<void> printBill(Map<String, dynamic> bill, bool isThermal) async {
+    final doc = pw.Document();
+    doc.addPage(pw.Page(
+      pageFormat: isThermal ? PdfPageFormat(58 * PdfPageFormat.mm, double.infinity, marginAll: 4 * PdfPageFormat.mm) : PdfPageFormat.a4,
+      build: (ctx) => pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+        pw.Center(child: pw.Text('E-TAJR PRO', style: pw.TextStyle(fontSize: isThermal ? 16 : 28, fontWeight: pw.FontWeight.bold))),
+        pw.Center(child: pw.Text('Dinga, Punjab - 100% Free & Offline', style: pw.TextStyle(fontSize: isThermal ? 9 : 12))),
+        pw.Divider(),
+        pw.Text('Bill No: #${bill['billNo']}  |  Date: ${bill['date'].toString().substring(0, 16)}'),
+        pw.Text('Customer: ${bill['customer']}  |  Payment: ${bill['payMode']}'),
+        pw.Divider(),
+        ...List<pw.Widget>.from((bill['items'] as List).map((it) => pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
+          pw.Expanded(child: pw.Text('${it['name']} x ${it['qty']}')),
+          pw.Text('Rs ${(it['price'] * it['qty']).toStringAsFixed(0)}'),
+        ]))),
+        pw.Divider(),
+        pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [pw.Text('Discount:'), pw.Text('- Rs ${bill['discount'] ?? 0}')]),
+        pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [pw.Text('TOTAL:', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16)), pw.Text('Rs ${bill['total']}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16))]),
+        pw.SizedBox(height: 10),
+        pw.Center(child: pw.Text('Shukriya! Dobara Zaroor Aayein ❤️', style: pw.TextStyle(fontSize: isThermal ? 9 : 12))),
+        pw.Center(child: pw.Text('Powered by E-TAJR PRO', style: pw.TextStyle(fontSize: 8))),
+      ]),
+    ));
+    await Printing.layoutPdf(onLayout: (f) async => doc.save(), name: 'Bill-${bill['billNo']}');
   }
 
   @override
   Widget build(BuildContext context) {
     List<Widget> pages = [
-      HomePage(totalUdhaar: totalUdhaar, todaySale: todaySale, customers: customers, products: products, onAddCustomer: _addCustomerDialog, onAddProduct: _addProductDialog),
-      BillPage(products: products, customers: customers, onBill: _makeBill),
-      KhataPage(customers: customers, onAdd: _addCustomerDialog, onUdhaar: _udhaarDialog, onPayment: _paymentDialog, onDelete: (i) { setState(() { customers.removeAt(i); }); _save(); }),
-      StockPage(products: products, onAdd: _addProductDialog, onEditQty: _editQty, onDelete: (i) { setState(() { products.removeAt(i); }); _save(); }),
-      ReportPage(customers: customers, bills: bills, totalUdhaar: totalUdhaar, todaySale: todaySale),
+      HomePro(todaySale: todaySale, totalUdhaar: totalUdhaar, profit: totalProfit, cash: cashInHand, customers: customers, products: products, bills: bills, onAddExpense: _addExpense, onToggleLang: widget.onToggleLang),
+      BillPro(products: products, customers: customers, onBill: _makeBill, bills: bills, onPrint: printBill),
+      KhataPro(customers: customers, onAdd: _addCustomer, onUdhaar: _udhaar, onPayment: _payment),
+      StockPro(products: products, onAdd: _addProduct, onQty: _editQty, onDelete: (i) { setState(() => products.removeAt(i)); _save(); }),
+      PurchasePro(products: products, suppliers: suppliers, purchases: purchases, onAddSupplier: _addSupplier, onPurchase: _makePurchase),
+      ReportPro(customers: customers, bills: bills, purchases: purchases, expenses: expenses, todaySale: todaySale, totalUdhaar: totalUdhaar, profit: totalProfit, cash: cashInHand),
     ];
     return Scaffold(
       body: pages[_index],
       bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _index,
-        type: BottomNavigationBarType.fixed,
-        selectedItemColor: Colors.teal,
+        currentIndex: _index, type: BottomNavigationBarType.fixed, selectedItemColor: Colors.teal,
         onTap: (i) => setState(() => _index = i),
         items: [
-          BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
-          BottomNavigationBarItem(icon: Icon(Icons.receipt_long), label: 'Bill'),
-          BottomNavigationBarItem(icon: Icon(Icons.book), label: 'Khata'),
-          BottomNavigationBarItem(icon: Icon(Icons.inventory), label: 'Stock'),
-          BottomNavigationBarItem(icon: Icon(Icons.bar_chart), label: 'Report'),
+          BottomNavigationBarItem(icon: Icon(Icons.dashboard), label: T('Home', 'ہوم')),
+          BottomNavigationBarItem(icon: Icon(Icons.receipt_long), label: T('Bill', 'بل')),
+          BottomNavigationBarItem(icon: Icon(Icons.book), label: T('Khata', 'کھاتہ')),
+          BottomNavigationBarItem(icon: Icon(Icons.inventory), label: T('Stock', 'سٹاک')),
+          BottomNavigationBarItem(icon: Icon(Icons.shopping_cart), label: T('Purchase', 'خریداری')),
+          BottomNavigationBarItem(icon: Icon(Icons.bar_chart), label: T('Report', 'رپورٹ')),
         ],
       ),
     );
   }
 
-  void _makeBill(String cust, List<Map> items, double total, double paid) {
+  void _makeBill(String cust, List<Map> items, double total, double paid, String payMode, double discount) {
+    Map<String, dynamic> newBill = {'billNo': bills.length + 1, 'customer': cust, 'items': items, 'total': total, 'paid': paid, 'payMode': payMode, 'discount': discount, 'date': DateTime.now().toString()};
     setState(() {
-      bills.add({'customer': cust, 'items': items.map((e) => {'name': e['name'], 'qty': e['qty'], 'price': e['price']}).toList(), 'total': total, 'paid': paid, 'date': DateTime.now().toString()});
+      bills.add(newBill);
       double udhaar = total - paid;
       if (udhaar > 0 && cust != 'Cash Customer') {
         int idx = customers.indexWhere((c) => c['name'] == cust);
@@ -118,116 +172,90 @@ class _MainScreenState extends State<MainScreen> {
       }
     });
     _save();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Bill Save Ho Gaya! Rs $total')));
+    showDialog(context: context, builder: (_) => AlertDialog(title: Text(T('Bill Save!', 'بل محفوظ!')), content: Text('${T('Bill', 'بل')} #${newBill['billNo']} - Rs $total'), actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: Text(T('Close', 'بند کریں'))),
+      ElevatedButton(onPressed: () { Navigator.pop(context); printBill(newBill, true); }, child: Text('🖨️ ${T('Thermal Print', 'تھرمل پرنٹ')}')),
+      ElevatedButton(onPressed: () { Navigator.pop(context); printBill(newBill, false); }, child: Text('📄 ${T('A4 Print', 'اے فور پرنٹ')}')),
+    ]));
   }
 
-  void _addCustomerDialog() {
-    String name = '', phone = '';
-    showDialog(context: context, builder: (_) => AlertDialog(title: Text('Naya Customer'), content: Column(mainAxisSize: MainAxisSize.min, children: [TextField(decoration: InputDecoration(labelText: 'Naam'), onChanged: (v) => name = v), TextField(decoration: InputDecoration(labelText: 'Phone'), keyboardType: TextInputType.phone, onChanged: (v) => phone = v)]), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel')), ElevatedButton(onPressed: () { if (name.isNotEmpty) { setState(() { customers.add({'name': name, 'phone': phone, 'balance': 0.0}); }); _save(); Navigator.pop(context); } }, child: Text('Save'))]));
-  }
-
-  void _addProductDialog() {
-    String name = ''; String price = '', qty = '';
-    showDialog(context: context, builder: (_) => AlertDialog(title: Text('Naya Saman'), content: Column(mainAxisSize: MainAxisSize.min, children: [TextField(decoration: InputDecoration(labelText: 'Saman Ka Naam'), onChanged: (v) => name = v), TextField(decoration: InputDecoration(labelText: 'Price'), keyboardType: TextInputType.number, onChanged: (v) => price = v), TextField(decoration: InputDecoration(labelText: 'Qty'), keyboardType: TextInputType.number, onChanged: (v) => qty = v)]), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel')), ElevatedButton(onPressed: () { if (name.isNotEmpty) { setState(() { products.add({'name': name, 'price': double.tryParse(price) ?? 0, 'qty': double.tryParse(qty) ?? 0}); }); _save(); Navigator.pop(context); } }, child: Text('Save'))]));
-  }
-
-  void _udhaarDialog(int i) {
-    String amt = '';
-    showDialog(context: context, builder: (_) => AlertDialog(title: Text('Udhaar Likhen - ${customers[i]['name']}'), content: TextField(decoration: InputDecoration(labelText: 'Kitne Rs Udhaar?'), keyboardType: TextInputType.number, onChanged: (v) => amt = v), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel')), ElevatedButton(onPressed: () { setState(() { customers[i]['balance'] = (customers[i]['balance'] ?? 0).toDouble() + (double.tryParse(amt) ?? 0); }); _save(); Navigator.pop(context); }, child: Text('Add'))]));
-  }
-
-  void _paymentDialog(int i) {
-    String amt = '';
-    showDialog(context: context, builder: (_) => AlertDialog(title: Text('Paise Mile - ${customers[i]['name']}'), content: TextField(decoration: InputDecoration(labelText: 'Kitne Rs Mile?'), keyboardType: TextInputType.number, onChanged: (v) => amt = v), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel')), ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.green), onPressed: () { setState(() { customers[i]['balance'] = (customers[i]['balance'] ?? 0).toDouble() - (double.tryParse(amt) ?? 0); }); _save(); Navigator.pop(context); }, child: Text('Wasool'))]));
-  }
-
-  void _editQty(int i, double change) {
-    setState(() { products[i]['qty'] = (products[i]['qty'] as num).toDouble() + change; if ((products[i]['qty'] as num) < 0) products[i]['qty'] = 0; });
+  void _makePurchase(String supplier, String prodName, double buyPrice, double sellPrice, double qty, String payMode, String category) {
+    setState(() {
+      purchases.add({'supplier': supplier, 'product': prodName, 'buyPrice': buyPrice, 'sellPrice': sellPrice, 'qty': qty, 'total': buyPrice * qty, 'payMode': payMode, 'date': DateTime.now().toString()});
+      int pi = products.indexWhere((p) => p['name'] == prodName);
+      if (pi >= 0) { products[pi]['qty'] = (products[pi]['qty'] as num).toDouble() + qty; products[pi]['buyPrice'] = buyPrice; products[pi]['price'] = sellPrice; }
+      else { products.add({'name': prodName, 'price': sellPrice, 'buyPrice': buyPrice, 'qty': qty, 'category': category}); }
+      if (payMode == 'Udhaar') {
+        int si = suppliers.indexWhere((s) => s['name'] == supplier);
+        if (si >= 0) suppliers[si]['balance'] = (suppliers[si]['balance'] ?? 0).toDouble() + (buyPrice * qty);
+        else suppliers.add({'name': supplier, 'phone': '', 'balance': buyPrice * qty});
+      }
+    });
     _save();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(T('Purchase Save! Stock Increased', 'خریداری محفوظ! سٹاک بڑھ گیا'))));
   }
+
+  void _addCustomer() { _simpleDialog(T('New Customer', 'نیا گاہک'), ['Name / نام', 'Phone / فون'], (vals) { setState(() => customers.add({'name': vals[0], 'phone': vals[1], 'balance': 0.0})); _save(); }); }
+  void _addSupplier() { _simpleDialog(T('New Supplier', 'نیا سپلائر'), ['Name / نام', 'Phone / فون'], (vals) { setState(() => suppliers.add({'name': vals[0], 'phone': vals[1], 'balance': 0.0})); _save(); }); }
+  void _addProduct() { _simpleDialog(T('New Item', 'نیا سامان'), ['Name / نام', 'Sell Price', 'Buy Price', 'Qty', 'Category'], (vals) { setState(() => products.add({'name': vals[0], 'price': double.tryParse(vals[1]) ?? 0, 'buyPrice': double.tryParse(vals[2]) ?? 0, 'qty': double.tryParse(vals[3]) ?? 0, 'category': vals[4]})); _save(); }); }
+  void _addExpense() { _simpleDialog(T('New Expense', 'نیا خرچہ'), ['Kis Cheez Ka?', 'Kitne Rs?'], (vals) { setState(() => expenses.add({'title': vals[0], 'amount': double.tryParse(vals[1]) ?? 0, 'date': DateTime.now().toString()})); _save(); }); }
+
+  void _simpleDialog(String title, List<String> labels, Function(List<String>) onSave) {
+    List<String> vals = List.filled(labels.length, '');
+    showDialog(context: context, builder: (_) => AlertDialog(title: Text(title), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: List.generate(labels.length, (i) => Padding(padding: EdgeInsets.only(bottom: 8), child: TextField(decoration: InputDecoration(labelText: labels[i], border: OutlineInputBorder()), keyboardType: i == 0 ? TextInputType.text : TextInputType.numberWithOptions(decimal: true), onChanged: (v) => vals[i] = v))))), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(T('Cancel', 'کینسل'))), ElevatedButton(onPressed: () { if (vals[0].isNotEmpty) { onSave(vals); Navigator.pop(context); } }, child: Text(T('Save', 'محفوظ')))]));
+  }
+  void _udhaar(int i) { _amountDialog('${T('Udhaar', 'ادھار')} - ${customers[i]['name']}', (amt) { setState(() => customers[i]['balance'] = (customers[i]['balance'] ?? 0).toDouble() + amt); _save(); }); }
+  void _payment(int i) { _amountDialog('${T('Payment Received', 'پیسے ملے')} - ${customers[i]['name']}', (amt) { setState(() => customers[i]['balance'] = (customers[i]['balance'] ?? 0).toDouble() - amt); _save(); }); }
+  void _amountDialog(String title, Function(double) onOk) {
+    String v = '';
+    showDialog(context: context, builder: (_) => AlertDialog(title: Text(title), content: TextField(decoration: InputDecoration(labelText: 'Rs'), keyboardType: TextInputType.number, onChanged: (x) => v = x), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(T('Cancel', 'کینسل'))), ElevatedButton(onPressed: () { onOk(double.tryParse(v) ?? 0); Navigator.pop(context); }, child: Text(T('Save', 'محفوظ')))]));
+  }
+  void _editQty(int i, double ch) { setState(() { products[i]['qty'] = (products[i]['qty'] as num).toDouble() + ch; if ((products[i]['qty'] as num) < 0) products[i]['qty'] = 0; }); _save(); }
 }
 
 // HOME
-class HomePage extends StatelessWidget {
-  final double totalUdhaar, todaySale; final List customers, products; final VoidCallback onAddCustomer, onAddProduct;
-  HomePage({required this.totalUdhaar, required this.todaySale, required this.customers, required this.products, required this.onAddCustomer, required this.onAddProduct});
+class HomePro extends StatelessWidget {
+  final double todaySale, totalUdhaar, profit, cash; final List customers, products, bills; final VoidCallback onAddExpense, onToggleLang;
+  HomePro({required this.todaySale, required this.totalUdhaar, required this.profit, required this.cash, required this.customers, required this.products, required this.bills, required this.onAddExpense, required this.onToggleLang});
   @override
   Widget build(BuildContext context) {
-    return Scaffold(appBar: AppBar(title: Text('E-TAJAR - Dinga'), backgroundColor: Colors.teal, foregroundColor: Colors.white), body: SingleChildScrollView(padding: EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Assalam-o-Alaikum, Ameen Bhai!', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-      SizedBox(height: 16),
-      Row(children: [Expanded(child: _card('Aaj Ki Sale', 'Rs ${todaySale.toStringAsFixed(0)}', Colors.green, Icons.attach_money)), SizedBox(width: 12), Expanded(child: _card('Total Udhaar', 'Rs ${totalUdhaar.toStringAsFixed(0)}', Colors.red, Icons.book))]),
-      SizedBox(height: 12),
-      Row(children: [Expanded(child: _card('Customers', '${customers.length}', Colors.blue, Icons.people)), SizedBox(width: 12), Expanded(child: _card('Products', '${products.length}', Colors.orange, Icons.inventory))]),
-      SizedBox(height: 20),
-      Text('Quick Actions', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      SizedBox(height: 10),
-      Row(children: [Expanded(child: ElevatedButton.icon(onPressed: onAddCustomer, icon: Icon(Icons.person_add), label: Text('Naya Customer'))), SizedBox(width: 10), Expanded(child: ElevatedButton.icon(onPressed: onAddProduct, icon: Icon(Icons.add_box), label: Text('Naya Saman')))]),
-      SizedBox(height: 20),
-      Text('Low Stock Alert', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      ...products.where((p) => (p['qty'] as num) < 10).map((p) => ListTile(leading: Icon(Icons.warning, color: Colors.red), title: Text(p['name']), subtitle: Text('Sirf ${p['qty']} bacha hai!'))).toList(),
-      if (products.where((p) => (p['qty'] as num) < 10).isEmpty) Text('Sab Stock Theek Hai ✅'),
-    ])));
+    var low = products.where((p) => (p['qty'] as num) < 10).toList();
+    return Scaffold(
+      appBar: AppBar(title: Text('E-TAJR PRO'), backgroundColor: Colors.teal, foregroundColor: Colors.white, actions: [TextButton(onPressed: onToggleLang, child: Text(isUrdu ? 'ENGLISH' : 'اردو', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)))]),
+      body: SingleChildScrollView(padding: EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(padding: EdgeInsets.all(18), decoration: BoxDecoration(gradient: LinearGradient(colors: [Colors.teal, Colors.teal.shade700]), borderRadius: BorderRadius.circular(16)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(T('Today Sale', 'آج کی سیل'), style: TextStyle(color: Colors.white70)), Text('Rs ${todaySale.toStringAsFixed(0)}', style: TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold)), SizedBox(height: 10), Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('${T('Cash In Hand', 'ہاتھ میں کیش')}: Rs ${cash.toStringAsFixed(0)}', style: TextStyle(color: Colors.white)), Text('${T('Bills', 'بل')}: ${bills.length}', style: TextStyle(color: Colors.white))])])),
+        SizedBox(height: 16),
+        Row(children: [Expanded(child: _card(T('Total Udhaar', 'کل ادھار'), totalUdhaar, Colors.red, Icons.book)), SizedBox(width: 12), Expanded(child: _card(T('Total Profit', 'کل منافع'), profit, Colors.green, Icons.trending_up))]),
+        SizedBox(height: 12),
+        Row(children: [Expanded(child: _card(T('Customers', 'گاہک'), customers.length.toDouble(), Colors.blue, Icons.people)), SizedBox(width: 12), Expanded(child: _card(T('Products', 'سامان'), products.length.toDouble(), Colors.orange, Icons.inventory))]),
+        SizedBox(height: 20),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(T('Add Expense', 'خرچہ لکھیں'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)), ElevatedButton.icon(onPressed: onAddExpense, icon: Icon(Icons.add), label: Text(T('Expense', 'خرچہ')))]),
+        SizedBox(height: 16),
+        Text(T('Low Stock Alert', 'کم سٹاک الرٹ'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        if (low.isEmpty) Text(T('All Stock is OK ✅', 'سب سٹاک ٹھیک ہے ✅')),
+        ...low.map((p) => ListTile(leading: Icon(Icons.warning, color: Colors.red), title: Text(p['name']), subtitle: Text('${T('Only', 'صرف')} ${p['qty']} ${T('left!', 'بچا ہے!')}'))).toList(),
+      ]))),
+    );
   }
-  Widget _card(String t, String v, Color c, IconData ic) => Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: c.withOpacity(0.1), borderRadius: BorderRadius.circular(12), border: Border.all(color: c)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(ic, color: c), SizedBox(height: 8), Text(v, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)), Text(t)]));
+  Widget _card(String t, double v, Color c, IconData ic) => Container(padding: EdgeInsets.all(14), decoration: BoxDecoration(color: c.withOpacity(0.1), borderRadius: BorderRadius.circular(12), border: Border.all(color: c.withOpacity(0.3))), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(ic, color: c), SizedBox(height: 6), Text('Rs ${v.toStringAsFixed(0)}', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)), Text(t)]));
 }
 
 // BILL
-class BillPage extends StatefulWidget {
-  final List products, customers; final Function(String, List<Map>, double, double) onBill;
-  BillPage({required this.products, required this.customers, required this.onBill});
-  @override
-  _BillPageState createState() => _BillPageState();
-}
-class _BillPageState extends State<BillPage> {
-  Map<String, double> cart = {}; String selectedCust = 'Cash Customer';
-  double get total { double t = 0; cart.forEach((k, q) { var p = widget.products.firstWhere((e) => e['name'] == k); t += (p['price'] as num).toDouble() * q; }); return t; }
+class BillPro extends StatefulWidget { final List products, customers, bills; final Function(String, List<Map>, double, double, String, double) onBill; final Function(Map<String, dynamic>, bool) onPrint; BillPro({required this.products, required this.customers, required this.onBill, required this.bills, required this.onPrint}); @override _BillProState createState() => _BillProState(); }
+class _BillProState extends State<BillPro> {
+  Map<String, double> cart = {}; String cust = 'Cash Customer'; String payMode = 'Cash'; double discount = 0; String search = '';
+  double get subtotal { double t = 0; cart.forEach((k, q) { var p = widget.products.firstWhere((e) => e['name'] == k); t += (p['price'] as num).toDouble() * q; }); return t; }
+  double get total => subtotal - discount;
   @override
   Widget build(BuildContext context) {
-    return Scaffold(appBar: AppBar(title: Text('Naya Bill Banao'), backgroundColor: Colors.teal, foregroundColor: Colors.white), body: Column(children: [
-      Padding(padding: EdgeInsets.all(12), child: DropdownButtonFormField<String>(value: selectedCust, decoration: InputDecoration(labelText: 'Customer Chunen', border: OutlineInputBorder()), items: ['Cash Customer', ...widget.customers.map((c) => c['name'].toString())].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (v) => setState(() => selectedCust = v!))),
-      Expanded(child: ListView.builder(itemCount: widget.products.length, itemBuilder: (_, i) { var p = widget.products[i]; double q = cart[p['name']] ?? 0; return ListTile(title: Text(p['name']), subtitle: Text('Rs ${p['price']} | Stock: ${p['qty']}'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [IconButton(icon: Icon(Icons.remove), onPressed: () => setState(() { if (q > 0) { if (q == 1) cart.remove(p['name']); else cart[p['name']] = q - 1; } })), Text('$q', style: TextStyle(fontWeight: FontWeight.bold)), IconButton(icon: Icon(Icons.add), onPressed: () => setState(() => cart[p['name']] = q + 1))])); })),
-      Container(padding: EdgeInsets.all(16), color: Colors.grey[100], child: Column(children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Total:', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)), Text('Rs ${total.toStringAsFixed(0)}', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.teal))]), SizedBox(height: 10), SizedBox(width: double.infinity, child: ElevatedButton(onPressed: total == 0 ? null : () => _payDialog(), child: Text('Bill Pakka Karo'), style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white, padding: EdgeInsets.symmetric(vertical: 14))))])),
-    ]));
-  }
-  void _payDialog() {
-    String paidStr = total.toStringAsFixed(0);
-    showDialog(context: context, builder: (_) => AlertDialog(title: Text('Payment'), content: Column(mainAxisSize: MainAxisSize.min, children: [Text('Total: Rs ${total.toStringAsFixed(0)}'), SizedBox(height: 10), TextField(decoration: InputDecoration(labelText: 'Kitne Paise Mile?'), keyboardType: TextInputType.number, controller: TextEditingController(text: paidStr), onChanged: (v) => paidStr = v)]), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel')), ElevatedButton(onPressed: () { double paid = double.tryParse(paidStr) ?? 0; List<Map> items = []; cart.forEach((k, q) { var p = widget.products.firstWhere((e) => e['name'] == k); items.add({'name': k, 'qty': q, 'price': p['price']}); }); widget.onBill(selectedCust, items, total, paid); setState(() => cart.clear()); Navigator.pop(context); }, child: Text('Save Bill'))]));
-  }
-}
-
-// KHATA
-class KhataPage extends StatelessWidget {
-  final List customers; final VoidCallback onAdd; final Function(int) onUdhaar, onPayment; final Function(int) onDelete;
-  KhataPage({required this.customers, required this.onAdd, required this.onUdhaar, required this.onPayment, required this.onDelete});
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(appBar: AppBar(title: Text('Khata Book'), backgroundColor: Colors.teal, foregroundColor: Colors.white, actions: [IconButton(icon: Icon(Icons.add), onPressed: onAdd)]), body: customers.isEmpty ? Center(child: Text('Koi Customer Nahi\n+ dabaa kar add karen', textAlign: TextAlign.center)) : ListView.builder(itemCount: customers.length, itemBuilder: (_, i) { var c = customers[i]; double bal = (c['balance'] ?? 0).toDouble(); return Card(margin: EdgeInsets.symmetric(horizontal: 12, vertical: 6), child: ListTile(leading: CircleAvatar(child: Text(c['name'][0].toUpperCase())), title: Text(c['name'], style: TextStyle(fontWeight: FontWeight.bold)), subtitle: Text(c['phone'] ?? ''), trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [Text('Rs ${bal.toStringAsFixed(0)}', style: TextStyle(color: bal > 0 ? Colors.red : Colors.green, fontWeight: FontWeight.bold)), Text(bal > 0 ? 'Lena Hai' : 'Clear ✅', style: TextStyle(fontSize: 11))]), onTap: () => showDialog(context: context, builder: (_) => AlertDialog(title: Text(c['name']), content: Text('Balance: Rs ${bal.toStringAsFixed(0)}'), actions: [TextButton(onPressed: () { Navigator.pop(context); onUdhaar(i); }, child: Text('Udhaar +')), ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.green), onPressed: () { Navigator.pop(context); onPayment(i); }, child: Text('Paise Mile'))]))),); }), floatingActionButton: FloatingActionButton(onPressed: onAdd, child: Icon(Icons.person_add)));
-  }
-}
-
-// STOCK
-class StockPage extends StatelessWidget {
-  final List products; final VoidCallback onAdd; final Function(int, double) onEditQty; final Function(int) onDelete;
-  StockPage({required this.products, required this.onAdd, required this.onEditQty, required this.onDelete});
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(appBar: AppBar(title: Text('Stock'), backgroundColor: Colors.teal, foregroundColor: Colors.white), body: ListView.builder(itemCount: products.length, itemBuilder: (_, i) { var p = products[i]; return Card(margin: EdgeInsets.symmetric(horizontal: 12, vertical: 6), child: ListTile(leading: CircleAvatar(backgroundColor: (p['qty'] as num) < 10 ? Colors.red : Colors.teal, child: Icon(Icons.inventory, color: Colors.white)), title: Text(p['name'], style: TextStyle(fontWeight: FontWeight.bold)), subtitle: Text('Price: Rs ${p['price']} | Qty: ${p['qty']}'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [IconButton(icon: Icon(Icons.remove), onPressed: () => onEditQty(i, -1)), IconButton(icon: Icon(Icons.add), onPressed: () => onEditQty(i, 1)), IconButton(icon: Icon(Icons.delete, color: Colors.red), onPressed: () => onDelete(i))]))); }), floatingActionButton: FloatingActionButton(onPressed: onAdd, child: Icon(Icons.add)));
-  }
-}
-
-// REPORT
-class ReportPage extends StatelessWidget {
-  final List customers, bills; final double totalUdhaar, todaySale;
-  ReportPage({required this.customers, required this.bills, required this.totalUdhaar, required this.todaySale});
-  @override
-  Widget build(BuildContext context) {
-    double totalSale = 0; for (var b in bills) totalSale += (b['total'] ?? 0).toDouble();
-    return Scaffold(appBar: AppBar(title: Text('Report'), backgroundColor: Colors.teal, foregroundColor: Colors.white), body: Padding(padding: EdgeInsets.all(16), child: Column(children: [
-      _row('Aaj Ki Sale', todaySale), _row('Total Sale (Sab Din)', totalSale), _row('Total Udhaar (Lena Hai)', totalUdhaar), _row('Total Bills', bills.length.toDouble()),
-      SizedBox(height: 20), Text('Aakhri Bills', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      Expanded(child: bills.isEmpty ? Center(child: Text('Abhi Koi Bill Nahi')) : ListView.builder(reverse: true, itemCount: bills.length, itemBuilder: (_, i) { var b = bills[i]; return ListTile(title: Text('${b['customer']}'), subtitle: Text('${b['date'].toString().substring(0, 16)}'), trailing: Text('Rs ${b['total']}', style: TextStyle(fontWeight: FontWeight.bold))); })),
-    ])));
-  }
-  Widget _row(String t, double v) => Container(margin: EdgeInsets.only(bottom: 10), padding: EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.teal.withOpacity(0.08), borderRadius: BorderRadius.circular(10)), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(t, style: TextStyle(fontWeight: FontWeight.bold)), Text('Rs ${v.toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal))]));
-}
+    var filtered = widget.products.where((p) => p['name'].toString().toLowerCase().contains(search.toLowerCase())).toList();
+    return Scaffold(appBar: AppBar(title: Text('${T('Bill', 'بل')} - #${widget.bills.length + 1}'), backgroundColor: Colors.teal, foregroundColor: Colors.white), body: Column(children: [
+      Padding(padding: EdgeInsets.all(12), child: Column(children: [
+        DropdownButtonFormField<String>(value: cust, decoration: InputDecoration(labelText: T('Customer', 'گاہک'), border: OutlineInputBorder()), items: ['Cash Customer', ...widget.customers.map((c) => c['name'].toString())].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (v) => setState(() => cust = v!)),
+        SizedBox(height: 8),
+        TextField(decoration: InputDecoration(prefixIcon: Icon(Icons.search), hintText: T('Search Item...', 'سامان ڈھونڈیں...'), border: OutlineInputBorder()), onChanged: (v) => setState(() => search = v)),
+        SizedBox(height: 8),
+        Row(children: [Expanded(child: DropdownButtonFormField<String>(value: payMode, decoration: InputDecoration(labelText: T('Payment', 'ادائیگی'), border: OutlineInputBorder()), items: ['Cash', 'Udhaar', 'JazzCash', 'EasyPaisa', 'Bank'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (v) => setState(() => payMode = v!))), SizedBox(width: 8), Expanded(child: TextField(decoration: InputDecoration(labelText: T('Discount Rs', 'رعایت'), border: OutlineInputBorder()), keyboardType: TextInputType.number, onChanged: (v) => setState(() => discount = double.tryParse(v) ?? 0)))]),
+      ])),
+      Expanded(child: ListView.builder(itemCount: filtered.length, itemBuilder: (_, i) { var p = filtered[i]; double q = cart[p['name']] ?? 0; return ListTile(title: Text(p['name']), subtitle: Text('Rs ${p['price']} | ${T('Stock', 'سٹاک')}: ${p['qty']}'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [IconButton(icon: Icon(Icons.remove), onPressed: () => setState(() { if (q > 0) { if (q == 1) cart.remove(p['name']); else cart[p['name']] = q - 1; } })), Text('$q'), IconButton(icon: Icon(Icons.add), onPressed: () => setState(() => cart[p['name']] = q + 1))])); })),
+      Container(padding: EdgeInsets.all(14), color: Colors.grey[100], child: Column(children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('${T('Subtotal', 'ٹوٹل')}: Rs ${subtotal.toStr
